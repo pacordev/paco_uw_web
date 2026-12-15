@@ -11,6 +11,11 @@ export default function CatalogBrowser({ adminKey }) {
   const [questionsLoading, setQuestionsLoading] = useState(false);
   const [questionsError, setQuestionsError] = useState(null);
 
+  // The key only gets used when "Load rules" is clicked, not while typing it - otherwise
+  // every keystroke would fire a request (401s until the key is complete) and burn the
+  // admin rate limit. `n` bumps on every click so clicking again retries with the same key.
+  const [rulesRequest, setRulesRequest] = useState({ key: "", n: 0 });
+
   const [rules, setRules] = useState([]);
   const [rulesLoading, setRulesLoading] = useState(false);
   const [rulesError, setRulesError] = useState(null);
@@ -46,23 +51,23 @@ export default function CatalogBrowser({ adminKey }) {
   }, [code]);
 
   useEffect(() => {
-    if (!code) return;
-    if (!adminKey) {
-      setRules([]);
-      setRulesError(null);
-      return;
-    }
+    // nothing to do until the button's been clicked with a key
+    if (!code || !rulesRequest.key) return;
     let cancelled = false;
     setRulesLoading(true);
     setRulesError(null);
-    getProductRules(code, adminKey)
+    getProductRules(code, rulesRequest.key)
       .then((data) => !cancelled && setRules(data))
-      .catch((err) => !cancelled && setRulesError(errorMessage(err, "Couldn't load rules.")))
+      .catch((err) => {
+        if (cancelled) return;
+        setRules([]);
+        setRulesError(errorMessage(err, "Couldn't load rules."));
+      })
       .finally(() => !cancelled && setRulesLoading(false));
     return () => {
       cancelled = true;
     };
-  }, [code, adminKey]);
+  }, [code, rulesRequest]);
 
   if (productsError) {
     return <div className="error-banner">Couldn't load products: {productsError}</div>;
@@ -88,8 +93,8 @@ export default function CatalogBrowser({ adminKey }) {
           </button>
         ))}
         <div className="rail-foot">
-          Questions are public. Rules are admin-only — enter an admin key above to load
-          them.
+          Questions are public. Rules are admin-only — enter an admin key above, then
+          hit "Load rules".
         </div>
       </div>
 
@@ -124,8 +129,17 @@ export default function CatalogBrowser({ adminKey }) {
           <h2>Rules</h2>
           <span className="sub">{rules.length} total</span>
         </div>
-        {!adminKey ? (
-          <div className="empty-hist">Enter an admin key above to load this product's rules.</div>
+        <div className="form-actions" style={{ marginBottom: 12 }}>
+          <button
+            className="btn"
+            disabled={!adminKey.trim() || rulesLoading}
+            onClick={() => setRulesRequest((r) => ({ key: adminKey, n: r.n + 1 }))}
+          >
+            {rulesLoading ? "Loading…" : rulesRequest.key ? "Reload rules" : "Load rules"}
+          </button>
+        </div>
+        {!rulesRequest.key ? (
+          <div className="empty-hist">Enter an admin key above, then hit "Load rules".</div>
         ) : rulesError ? (
           <div className="error-banner">{rulesError}</div>
         ) : rulesLoading ? (

@@ -12,3 +12,7 @@ export const OUTCOME_LABEL = {
 export const ANSWER_TYPES = ["boolean", "number", "text", "enum"];
 export const OPERATORS = ["=", "<>", ">", ">=", "<", "<="];
 export const OUTCOMES = Object.keys(OUTCOME_LABEL);
+
+// Only numbers make sense with < > <= >=. Yes/no, enum and text answers can just be
+// "is" or "is not", so the rule form only offers these for them.
+export const EQUALITY_OPERATORS = ["=", "<>"];

@@ -21,7 +21,9 @@ running history of every evaluation on the current quote.
 **Admin.** Gated by an admin key entered on the page (never stored, just held in memory
 for the tab). Two modes:
 
-- **Build new** — create a product, add its questions, then the rules that decide it.
+- **Build new** — create a product, add its questions, then the rules that decide it. Or
+  pick an existing product and carry on where you left off; its rules can be edited in
+  place or deleted from the Rules step (delete has no undo).
 - **Browse catalog** — look up any existing product's questions and rules.
 
 ## Calling the API
@@ -47,11 +49,13 @@ src/
     AdminPage.jsx       Admin shell: mode toggle, admin key input
     AdminForms.jsx      Form fields for building a new product/question/rule
     CatalogBrowser.jsx  Browse catalog: an existing product's questions and rules
+    AdminForms.test.jsx Tests for the admin form components
     Badge.jsx           Outcome badge (accept / increase_premium / refer_to_insurer / decline)
   lib/
     api.js              Fetch wrapper, one function per API endpoint
     data.js             UI vocabulary constants (outcome labels, answer types, operators)
     format.js           Small display formatting helpers
+    api.test.js         Tests for the fetch wrapper (headers, errors, 429 retry text)
     adminDrafts.js      Empty-draft factories for the Admin build forms
 index.html              Vite HTML entry
 vite.config.js          Vite + React plugin config
@@ -65,6 +69,7 @@ npm install
 npm run dev      # http://localhost:5173
 npm run build    # production build
 npm run lint      # oxlint
+npm test           # vitest, runs once (npm run test:watch to keep it running)
 ```
 
 Needs the API running and reachable at `VITE_API_URL` (defaults to

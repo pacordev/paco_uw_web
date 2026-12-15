@@ -1,10 +1,20 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Badge from "./Badge";
 import CatalogBrowser from "./CatalogBrowser";
-import { AdminProductForm, AdminQuestionForm, AdminRuleForm } from "./AdminForms";
+import { AdminContinueForm, AdminProductForm, AdminQuestionForm, AdminRuleForm } from "./AdminForms";
 import { emptyProductDraft, emptyQuestionDraft, emptyRuleDraft } from "../lib/adminDrafts";
 import { fmtTime } from "../lib/format";
-import { addProductQuestion, addProductRule, createProduct as apiCreateProduct, errorMessage } from "../lib/api";
+import {
+  addProductQuestion,
+  addProductRule,
+  createProduct as apiCreateProduct,
+  deleteProductRule,
+  errorMessage,
+  getProductQuestions,
+  getProductRules,
+  getProducts,
+  updateProductRule,
+} from "../lib/api";
 
 // Admin — build the product catalog (new product, its questions, its rules) or browse
 // what's already there. Every action here calls a real endpoint in underwritting_api/
@@ -16,6 +26,7 @@ export default function AdminPage() {
   const [step, setStep] = useState(0); // 0 product, 1 questions, 2 rules
 
   const [product, setProduct] = useState(null);
+  const [productStatus, setProductStatus] = useState(null); // "product created" | "product loaded"
   const [productDraft, setProductDraft] = useState(emptyProductDraft());
   const [creatingProduct, setCreatingProduct] = useState(false);
   const [productError, setProductError] = useState(null);
@@ -29,8 +40,25 @@ export default function AdminPage() {
   const [ruleDraft, setRuleDraft] = useState(emptyRuleDraft());
   const [addingRule, setAddingRule] = useState(false);
   const [ruleError, setRuleError] = useState(null);
+  const [editingRuleId, setEditingRuleId] = useState(null); // null = adding a new rule
 
   const [log, setLog] = useState([]);
+
+  // products already in the catalog, for the "continue an existing product" picker
+  const [existing, setExisting] = useState(null); // null = still loading
+  const [existingError, setExistingError] = useState(null);
+  const [continuing, setContinuing] = useState(false);
+
+  function refreshExisting() {
+    return getProducts()
+      .then(setExisting)
+      .catch((err) => setExistingError(errorMessage(err, "Couldn't load products.")));
+  }
+
+  // load the list once when the page opens
+  useEffect(() => {
+    refreshExisting();
+  }, []);
 
   function pushLog(message) {
     setLog((l) => [{ message, time: fmtTime(new Date()) }, ...l]);
@@ -42,14 +70,68 @@ export default function AdminPage() {
     apiCreateProduct(adminKey, productDraft)
       .then((created) => {
         setProduct(created);
+        setProductStatus("product created");
+        // brand new product, so nothing carried over from one we were continuing before
+        setQuestions([]);
+        setRules([]);
+        setQuestionDraft(emptyQuestionDraft(1));
+        setRuleDraft(emptyRuleDraft());
+        setEditingRuleId(null);
         pushLog(`Created product ${created.code}`);
+        refreshExisting();
         setStep(1);
       })
       .catch((err) => setProductError(errorMessage(err, "Couldn't create the product.")))
       .finally(() => setCreatingProduct(false));
   }
 
+  // next free sequence = highest one used so far + 1 (not just a count, since people can
+  // type their own numbers and skip around)
+  const nextSequence = questions.reduce((max, q) => Math.max(max, q.sequence), 0) + 1;
+
+  // load an existing product's questions + rules into the wizard and jump to the questions
+  // step. Questions are public but rules need the admin key, so a wrong key fails here
+  function continueProduct(code) {
+    setContinuing(true);
+    setProductError(null);
+    Promise.all([getProductQuestions(code), getProductRules(code, adminKey)])
+      .then(([qs, rs]) => {
+        setProduct(existing.find((p) => p.code === code));
+        setProductStatus("product loaded");
+        setQuestions(qs);
+        setRules(rs);
+        const next = qs.reduce((max, q) => Math.max(max, q.sequence), 0) + 1;
+        setQuestionDraft(emptyQuestionDraft(next));
+        setRuleDraft(emptyRuleDraft());
+        setEditingRuleId(null);
+        setQuestionError(null);
+        setRuleError(null);
+        pushLog(`Continuing ${code} (${qs.length} questions, ${rs.length} rules)`);
+        setStep(1);
+      })
+      .catch((err) => setProductError(errorMessage(err, "Couldn't load that product.")))
+      .finally(() => setContinuing(false));
+  }
+
   function addQuestion() {
+    // blank sequence = use the suggested one. Anything typed has to be a real whole number,
+    // so a 0 or "abc" gets told off instead of silently turning into something else
+    const seqText = questionDraft.sequence.trim();
+    const sequence = seqText === "" ? nextSequence : Number(seqText);
+    if (!Number.isInteger(sequence) || sequence < 1) {
+      setQuestionError("Sequence must be a whole number, 1 or higher.");
+      return;
+    }
+    // catch the obvious duplicates here so the user doesn't have to wait for the API's 409
+    if (questions.some((q) => q.question_code === questionDraft.code)) {
+      setQuestionError(`${questionDraft.code} is already on this product.`);
+      return;
+    }
+    if (questions.some((q) => q.sequence === sequence)) {
+      setQuestionError(`Sequence ${sequence} is already used on this product.`);
+      return;
+    }
+
     const body = {
       question_code: questionDraft.code,
       text: questionDraft.text,
@@ -57,7 +139,7 @@ export default function AdminPage() {
       enum_options: questionDraft.answer_type === "enum"
         ? questionDraft.enum_options.split(",").map((s) => s.trim()).filter(Boolean)
         : null,
-      sequence: parseInt(questionDraft.sequence, 10) || questions.length + 1,
+      sequence,
       is_mandatory: questionDraft.is_mandatory,
     };
     setAddingQuestion(true);
@@ -66,33 +148,83 @@ export default function AdminPage() {
       .then((created) => {
         setQuestions((qs) => [...qs, created]);
         pushLog(`Added question ${created.question_code}`);
-        setQuestionDraft(emptyQuestionDraft(questions.length + 2));
+        setQuestionDraft(emptyQuestionDraft(Math.max(nextSequence, created.sequence + 1)));
       })
       .catch((err) => setQuestionError(errorMessage(err, "Couldn't add the question.")))
       .finally(() => setAddingQuestion(false));
   }
 
   function addRule() {
+    // same idea as the question sequence: blank = 1, otherwise it has to be a whole number
+    const priorityText = ruleDraft.priority.trim();
+    const priority = priorityText === "" ? 1 : Number(priorityText);
+    if (!Number.isInteger(priority)) {
+      setRuleError("Priority must be a whole number.");
+      return;
+    }
     const body = {
       name: ruleDraft.name,
-      priority: parseInt(ruleDraft.priority, 10) || 1,
+      priority,
       outcome: ruleDraft.outcome,
       stop_evaluation: ruleDraft.stop_evaluation,
       conditions: ruleDraft.conditions,
     };
     setAddingRule(true);
     setRuleError(null);
-    addProductRule(adminKey, product.code, body)
-      .then((created) => {
-        setRules((rs) => [...rs, created]);
-        pushLog(`Added rule "${created.name}"`);
+    // same form for both: with an editingRuleId it's a save, otherwise a new rule
+    const editingId = editingRuleId;
+    const request = editingId
+      ? updateProductRule(adminKey, product.code, editingId, body)
+      : addProductRule(adminKey, product.code, body);
+    request
+      .then((saved) => {
+        if (editingId) {
+          setRules((rs) => rs.map((r) => (r.id === editingId ? saved : r)));
+          pushLog(`Updated rule "${saved.name}"`);
+        } else {
+          setRules((rs) => [...rs, saved]);
+          pushLog(`Added rule "${saved.name}"`);
+        }
         setRuleDraft(emptyRuleDraft());
+        setEditingRuleId(null);
       })
-      .catch((err) => setRuleError(errorMessage(err, "Couldn't add the rule.")))
+      .catch((err) => setRuleError(errorMessage(err, editingId ? "Couldn't save the rule." : "Couldn't add the rule.")))
       .finally(() => setAddingRule(false));
   }
 
-  const questionCodes = questions.map((q) => q.question_code);
+  // load a rule from the list into the form to edit it
+  function startEditRule(rule) {
+    setEditingRuleId(rule.id);
+    setRuleError(null);
+    setRuleDraft({
+      name: rule.name,
+      priority: String(rule.priority),
+      outcome: rule.outcome,
+      stop_evaluation: rule.stop_evaluation,
+      conditions: rule.conditions.map((c) => ({ ...c })),
+    });
+  }
+
+  function cancelEditRule() {
+    setEditingRuleId(null);
+    setRuleError(null);
+    setRuleDraft(emptyRuleDraft());
+  }
+
+  function deleteRule(rule) {
+    // no undo, so ask first
+    if (!window.confirm(`Delete the rule "${rule.name}"? This can't be undone.`)) return;
+    setRuleError(null);
+    deleteProductRule(adminKey, product.code, rule.id)
+      .then(() => {
+        setRules((rs) => rs.filter((r) => r.id !== rule.id));
+        // if that was the one being edited, drop the edit too
+        if (editingRuleId === rule.id) cancelEditRule();
+        pushLog(`Deleted rule "${rule.name}"`);
+      })
+      .catch((err) => setRuleError(errorMessage(err, "Couldn't delete the rule.")));
+  }
+
   const canAct = adminKey.trim().length > 0;
 
   return (
@@ -175,9 +307,17 @@ export default function AdminPage() {
                   draft={productDraft}
                   onChange={setProductDraft}
                   onCreate={createProduct}
-                  created={!!product}
+                  status={productStatus}
                   busy={creatingProduct}
                   disabled={!canAct || creatingProduct}
+                />
+                <div className="k" style={{ margin: "20px 0 8px" }}>…or continue an existing product</div>
+                <AdminContinueForm
+                  products={existing}
+                  loadError={existingError}
+                  onContinue={continueProduct}
+                  busy={continuing}
+                  disabled={!canAct || continuing}
                 />
                 {productError && <div className="error-banner" style={{ marginTop: 12 }}>{productError}</div>}
               </>
@@ -188,7 +328,7 @@ export default function AdminPage() {
                   draft={questionDraft}
                   onChange={setQuestionDraft}
                   onAdd={addQuestion}
-                  nextSequence={questions.length + 1}
+                  nextSequence={nextSequence}
                   busy={addingQuestion}
                   disabled={!canAct || addingQuestion}
                 />
@@ -215,7 +355,9 @@ export default function AdminPage() {
                   draft={ruleDraft}
                   onChange={setRuleDraft}
                   onAdd={addRule}
-                  questionOptions={questionCodes}
+                  onCancel={cancelEditRule}
+                  editing={editingRuleId !== null}
+                  questions={questions}
                   busy={addingRule}
                   disabled={!canAct || addingRule}
                 />
@@ -232,6 +374,14 @@ export default function AdminPage() {
                           {r.conditions.map((c) => `${c.question_code} ${c.operator} ${c.value}`).join("  AND  ")}
                         </span>
                         {r.stop_evaluation && <span className="meta">stop_evaluation: true</span>}
+                        <div className="form-actions" style={{ marginTop: 6 }}>
+                          <button className="btn ghost" disabled={!canAct || addingRule} onClick={() => startEditRule(r)}>
+                            Edit
+                          </button>
+                          <button className="btn ghost" disabled={!canAct || addingRule} onClick={() => deleteRule(r)}>
+                            Delete
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

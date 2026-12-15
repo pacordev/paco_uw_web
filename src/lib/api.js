@@ -75,6 +75,14 @@ export const addProductQuestion = (adminKey, code, body) =>
 export const addProductRule = (adminKey, code, body) =>
   request(`/products/${code}/rules`, { method: "POST", body, adminKey });
 
+// edit a rule in place (same id) - conditions get replaced as a whole
+export const updateProductRule = (adminKey, code, ruleId, body) =>
+  request(`/products/${code}/rules/${ruleId}`, { method: "PUT", body, adminKey });
+
+// the API answers 204 with no body, so this resolves to null
+export const deleteProductRule = (adminKey, code, ruleId) =>
+  request(`/products/${code}/rules/${ruleId}`, { method: "DELETE", adminKey });
+
 export function errorMessage(err, fallback) {
   return err instanceof ApiError ? err.detail : fallback;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Badge from "./Badge";
 import { fmtTime } from "../lib/format";
 import {
@@ -73,7 +73,7 @@ function Field({ q, value, onChange }) {
   );
 }
 
-function QuestionForm({ questions, answers, onChange, onSubmit, canSubmit, submitting, lastSaved, submitError }) {
+function QuestionForm({ questions, answers, onChange, onSubmit, canSubmit, submitting, lastSaved, submitError, missingMandatory }) {
   return (
     <>
       <div className="qlist">
@@ -96,12 +96,19 @@ function QuestionForm({ questions, answers, onChange, onSubmit, canSubmit, submi
           upsert on resubmit — answers can be corrected any time before evaluating
         </span>
       </div>
+      {missingMandatory.length > 0 && (
+        <div className="form-note" style={{ marginTop: 12 }}>
+          Still needed before you can evaluate: {missingMandatory.join(", ")}
+        </div>
+      )}
       {submitError && <div className="error-banner" style={{ marginTop: 12 }}>{submitError}</div>}
     </>
   );
 }
 
-function SessionPanel({ quoteId, answersSubmitted, history, onEvaluate, evaluating, evaluateError }) {
+function SessionPanel({ quoteId, answersSubmitted, missingCount, history, onEvaluate, evaluating, evaluateError }) {
+  // can only evaluate once answers are saved AND every mandatory question has one
+  const canEvaluate = answersSubmitted && missingCount === 0 && !evaluating;
   return (
     <div className="panel">
       <div className="panel-head">
@@ -117,18 +124,18 @@ function SessionPanel({ quoteId, answersSubmitted, history, onEvaluate, evaluati
       <div className="field-block">
         <div className="k">Run evaluation</div>
         <div className="eval-actions">
-          <button className="btn" disabled={!answersSubmitted || evaluating} onClick={() => onEvaluate("full")}>
+          <button className="btn" disabled={!canEvaluate} onClick={() => onEvaluate("full")}>
             {evaluating ? "Evaluating…" : "Model A — full"}
           </button>
           <p className="eval-desc">Looks at all of your answers first, then gives the most serious result out of everything it found.</p>
-          <button className="btn model-b" disabled={!answersSubmitted || evaluating} onClick={() => onEvaluate("short_circuit")}>
+          <button className="btn model-b" disabled={!canEvaluate} onClick={() => onEvaluate("short_circuit")}>
             Model B — short-circuit
           </button>
           <p className="eval-desc">Goes through your answers one by one and stops the moment it finds a serious enough problem.</p>
         </div>
         <div className="engine-note">
-          Nothing runs automatically — after you submit your answers, pick one of the
-          buttons above to get a decision.
+          Nothing runs automatically — after you submit your answers (all the mandatory
+          ones), pick one of the buttons above to get a decision.
         </div>
         {evaluateError && <div className="error-banner" style={{ marginTop: 10 }}>{evaluateError}</div>}
       </div>
@@ -174,9 +181,10 @@ export default function QuoteConsole({ onQuoteChange }) {
   const [questionsLoading, setQuestionsLoading] = useState(false);
   const [questionsError, setQuestionsError] = useState(null);
 
-  const [quote, setQuote] = useState(null); // {quoteId, accessToken}
-  const [creatingQuote, setCreatingQuote] = useState(false);
-  const [quoteError, setQuoteError] = useState(null);
+  const [quote, setQuote] = useState(null); // {quoteId, accessToken} - made on first submit
+  // always holds the product currently picked, so a slow request that finishes after the
+  // user switched products can tell it's out of date and drop its result
+  const currentCode = useRef(null);
 
   const [answers, setAnswers] = useState({});
   const [submitting, setSubmitting] = useState(false);
@@ -210,6 +218,7 @@ export default function QuoteConsole({ onQuoteChange }) {
   }, []);
 
   function selectProduct(code) {
+    currentCode.current = code;
     setProductCode(code);
     setStep(1);
     setAnswers({});
@@ -218,31 +227,14 @@ export default function QuoteConsole({ onQuoteChange }) {
     setEvaluateError(null);
     setLastSaved(false);
     setQuote(null);
-    setQuoteError(null);
 
     setQuestionsLoading(true);
     setQuestionsError(null);
+    // ignore the answer if the user already clicked a different product
     getProductQuestions(code)
-      .then((data) => setQuestions(data))
-      .catch((err) => setQuestionsError(errorMessage(err, "Couldn't load questions.")))
-      .finally(() => setQuestionsLoading(false));
-
-    setCreatingQuote(true);
-    createQuote(code)
-      .then((data) => {
-        const q = { quoteId: data.quote_id, accessToken: data.access_token };
-        setQuote(q);
-        try {
-          // best-effort only - a private window or blocked site data shouldn't break
-          // the flow, and there's no GET /quotes/{quote_id} yet to restore a session
-          // from this on reload, so this is purely for later inspection
-          localStorage.setItem(`binder.quote.${code}`, JSON.stringify(q));
-        } catch {
-          /* ignore */
-        }
-      })
-      .catch((err) => setQuoteError(errorMessage(err, "Couldn't start a quote.")))
-      .finally(() => setCreatingQuote(false));
+      .then((data) => currentCode.current === code && setQuestions(data))
+      .catch((err) => currentCode.current === code && setQuestionsError(errorMessage(err, "Couldn't load questions.")))
+      .finally(() => currentCode.current === code && setQuestionsLoading(false));
   }
 
   function updateAnswer(code, value) {
@@ -250,20 +242,39 @@ export default function QuoteConsole({ onQuoteChange }) {
     setLastSaved(false);
   }
 
+  // mandatory questions that don't have an answer yet
+  const missingMandatory = questions
+    .filter((q) => q.is_mandatory && (answers[q.question_code] ?? "") === "")
+    .map((q) => q.question_code);
+
   const answeredCount = Object.values(answers).filter((v) => v !== undefined && v !== "").length;
 
-  function handleSubmit() {
-    if (!quote || answeredCount === 0) return;
+  async function handleSubmit() {
+    if (answeredCount === 0) return;
+    const code = currentCode.current;
     const payload = Object.entries(answers)
       .filter(([, v]) => v !== undefined && v !== "")
       .map(([question_code, answer_text]) => ({ question_code, answer_text }));
 
     setSubmitting(true);
     setSubmitError(null);
-    submitAnswers(quote.quoteId, quote.accessToken, payload)
-      .then(() => setLastSaved(true))
-      .catch((err) => setSubmitError(errorMessage(err, "Couldn't save your answers.")))
-      .finally(() => setSubmitting(false));
+    try {
+      // the quote only gets created now, on the first save - not every time someone
+      // clicks a product - so just browsing doesn't eat the quote rate limit
+      let activeQuote = quote;
+      if (!activeQuote) {
+        const data = await createQuote(code);
+        activeQuote = { quoteId: data.quote_id, accessToken: data.access_token };
+        if (currentCode.current !== code) return; // user moved to another product, drop it
+        setQuote(activeQuote);
+      }
+      await submitAnswers(activeQuote.quoteId, activeQuote.accessToken, payload);
+      if (currentCode.current === code) setLastSaved(true);
+    } catch (err) {
+      if (currentCode.current === code) setSubmitError(errorMessage(err, "Couldn't save your answers."));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function runEvaluation(strategy) {
@@ -355,23 +366,19 @@ export default function QuoteConsole({ onQuoteChange }) {
                 answers={answers}
                 onChange={updateAnswer}
                 onSubmit={handleSubmit}
-                canSubmit={!!quote && answeredCount > 0}
+                canSubmit={answeredCount > 0}
                 submitting={submitting}
                 lastSaved={lastSaved}
                 submitError={submitError}
+                missingMandatory={missingMandatory}
               />
-            )}
-            {step === 1 && !quote && creatingQuote && (
-              <div className="form-note" style={{ marginTop: 12 }}>Starting your quote…</div>
-            )}
-            {step === 1 && quoteError && (
-              <div className="error-banner" style={{ marginTop: 12 }}>Couldn't start a quote: {quoteError}</div>
             )}
           </div>
 
           <SessionPanel
             quoteId={quote?.quoteId}
             answersSubmitted={lastSaved}
+            missingCount={missingMandatory.length}
             history={history}
             onEvaluate={runEvaluation}
             evaluating={evaluating}
