@@ -13,6 +13,9 @@ export const ANSWER_TYPES = ["boolean", "number", "text", "enum"];
 export const OPERATORS = ["=", "<>", ">", ">=", "<", "<="];
 export const OUTCOMES = Object.keys(OUTCOME_LABEL);
 
+// how a product asks its questions - mirrors FlowMode in underwritting_api/app/models.py
+export const FLOW_MODES = ["all_at_once", "sequential"];
+
 // Only numbers make sense with < > <= >=. Yes/no, enum and text answers can just be
 // "is" or "is not", so the rule form only offers these for them.
 export const EQUALITY_OPERATORS = ["=", "<>"];

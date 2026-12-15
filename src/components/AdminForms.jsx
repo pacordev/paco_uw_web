@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { ANSWER_TYPES, EQUALITY_OPERATORS, OPERATORS, OUTCOMES } from "../lib/data";
+import { ANSWER_TYPES, EQUALITY_OPERATORS, FLOW_MODES, OPERATORS, OUTCOMES } from "../lib/data";
 
 export function TextField({ label, value, onChange, placeholder, mono }) {
   // id ties the label to its input, so clicking the label focuses it (and screen readers read it)
@@ -57,6 +57,17 @@ export function AdminProductForm({ draft, onChange, onCreate, status, busy, disa
         onChange={(v) => onChange({ ...draft, description: v })}
         placeholder="Shown in the product picker"
       />
+      <SelectField
+        label="Question flow"
+        value={draft.flow_mode ?? "all_at_once"}
+        options={FLOW_MODES}
+        onChange={(v) => onChange({ ...draft, flow_mode: v })}
+      />
+      <div className="form-note">
+        {draft.flow_mode === "sequential"
+          ? "sequential: one question at a time — the next one only shows up if the previous answer matches its expected answer (set per question)"
+          : "all_at_once: every question is shown together, evaluated after they're all answered"}
+      </div>
       <div className="form-actions">
         <button className="btn" disabled={!draft.code || !draft.name || disabled} onClick={onCreate}>
           {busy ? "Creating…" : "Create product"}
@@ -70,7 +81,46 @@ export function AdminProductForm({ draft, onChange, onCreate, status, busy, disa
   );
 }
 
-export function AdminQuestionForm({ draft, onChange, onAdd, nextSequence, busy, disabled }) {
+// The "expected answer" box follows the question's type, same idea as ConditionValue below.
+// Blank means "no gate" - the question never stops the flow.
+function ExpectedAnswerField({ question, value, onChange }) {
+  const id = useId();
+  let input;
+  if (question.answer_type === "boolean" || question.answer_type === "enum") {
+    const options = question.answer_type === "boolean" ? ["true", "false"] : question.enum_options;
+    input = (
+      <select id={id} className="select" value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">(no gate — always continues)</option>
+        {options.map((opt) => (
+          <option key={opt} value={opt}>{opt}</option>
+        ))}
+      </select>
+    );
+  } else {
+    input = (
+      <input
+        id={id}
+        className="textfield"
+        type={question.answer_type === "number" ? "number" : "text"}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="blank = no gate"
+      />
+    );
+  }
+  return (
+    <div className="form-field">
+      <label htmlFor={id}>Expected answer</label>
+      {input}
+    </div>
+  );
+}
+
+// `sequential` turns on the two gate fields (expected answer + what happens on a miss)
+export function AdminQuestionForm({ draft, onChange, onAdd, nextSequence, busy, disabled, sequential = false }) {
+  // a number gate has to be an actual number, same check the rule form does
+  const gateOk = draft.answer_type !== "number" || (draft.expected_answer ?? "").trim() === "" || Number.isFinite(Number(draft.expected_answer));
+  const hasGate = sequential && (draft.expected_answer ?? "").trim() !== "";
   return (
     <div className="form-grid">
       <div className="form-row">
@@ -85,7 +135,7 @@ export function AdminQuestionForm({ draft, onChange, onAdd, nextSequence, busy, 
           label="Answer type"
           value={draft.answer_type}
           options={ANSWER_TYPES}
-          onChange={(v) => onChange({ ...draft, answer_type: v })}
+          onChange={(v) => onChange({ ...draft, answer_type: v, expected_answer: "" })}
         />
       </div>
       <TextField
@@ -116,8 +166,32 @@ export function AdminQuestionForm({ draft, onChange, onAdd, nextSequence, busy, 
           </div>
         </div>
       </div>
+      {sequential && (
+        <>
+          <div className="form-row">
+            <ExpectedAnswerField
+              question={draft}
+              value={draft.expected_answer ?? ""}
+              onChange={(v) => onChange({ ...draft, expected_answer: v })}
+            />
+            {hasGate && (
+              <SelectField
+                label="If answered differently"
+                value={draft.on_fail_outcome ?? "decline"}
+                options={OUTCOMES}
+                onChange={(v) => onChange({ ...draft, on_fail_outcome: v })}
+              />
+            )}
+          </div>
+          <div className="form-note">
+            gate: the next question only unlocks when this one is answered with the expected
+            answer. Anything else ends the quote with the outcome picked here.
+          </div>
+          {!gateOk && <div className="form-note">expected answer needs to be a number for number questions</div>}
+        </>
+      )}
       <div className="form-actions">
-        <button className="btn" disabled={!draft.code || !draft.text || disabled} onClick={onAdd}>
+        <button className="btn" disabled={!draft.code || !draft.text || !gateOk || disabled} onClick={onAdd}>
           {busy ? "Adding…" : "Add question"}
         </button>
         <span className="form-note">next sequence suggested: {nextSequence} (leave blank to use it)</span>

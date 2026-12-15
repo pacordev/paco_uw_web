@@ -3,7 +3,7 @@ import Badge from "./Badge";
 import CatalogBrowser from "./CatalogBrowser";
 import { AdminContinueForm, AdminProductForm, AdminQuestionForm, AdminRuleForm } from "./AdminForms";
 import { emptyProductDraft, emptyQuestionDraft, emptyRuleDraft } from "../lib/adminDrafts";
-import { fmtTime } from "../lib/format";
+import { fmtTime, gateText } from "../lib/format";
 import {
   addProductQuestion,
   addProductRule,
@@ -94,7 +94,8 @@ export default function AdminPage() {
   function continueProduct(code) {
     setContinuing(true);
     setProductError(null);
-    Promise.all([getProductQuestions(code), getProductRules(code, adminKey)])
+    // admin key so a sequential product hands over ALL its questions, not just the first
+    Promise.all([getProductQuestions(code, adminKey), getProductRules(code, adminKey)])
       .then(([qs, rs]) => {
         setProduct(existing.find((p) => p.code === code));
         setProductStatus("product loaded");
@@ -142,6 +143,12 @@ export default function AdminPage() {
       sequence,
       is_mandatory: questionDraft.is_mandatory,
     };
+    // gate settings only mean something on sequential products - blank = no gate
+    if (product.flow_mode === "sequential") {
+      const expected = questionDraft.expected_answer.trim();
+      body.expected_answer = expected === "" ? null : expected;
+      body.on_fail_outcome = questionDraft.on_fail_outcome;
+    }
     setAddingQuestion(true);
     setQuestionError(null);
     addProductQuestion(adminKey, product.code, body)
@@ -329,6 +336,7 @@ export default function AdminPage() {
                   onChange={setQuestionDraft}
                   onAdd={addQuestion}
                   nextSequence={nextSequence}
+                  sequential={product?.flow_mode === "sequential"}
                   busy={addingQuestion}
                   disabled={!canAct || addingQuestion}
                 />
@@ -343,6 +351,7 @@ export default function AdminPage() {
                         </div>
                         <span className="text">{q.text}</span>
                         {q.enum_options && <span className="meta">options: {q.enum_options.join(", ")}</span>}
+                        {gateText(q) && <span className="meta">{gateText(q)}</span>}
                       </div>
                     ))}
                   </div>

@@ -50,7 +50,10 @@ async function request(path, { method = "GET", body, adminKey, quoteToken } = {}
 
 export const getProducts = () => request("/products");
 
-export const getProductQuestions = (code) => request(`/products/${code}/questions`);
+// adminKey is optional - applicants never pass it. With a valid one, sequential products
+// return their whole question list instead of just the first question.
+export const getProductQuestions = (code, adminKey) =>
+  request(`/products/${code}/questions`, { adminKey });
 
 export const createQuote = (productCode) =>
   request("/quotes", { method: "POST", body: { product_code: productCode } });

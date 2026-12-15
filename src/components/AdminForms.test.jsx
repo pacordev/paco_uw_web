@@ -45,7 +45,7 @@ describe("AdminProductForm", () => {
     const onChange = vi.fn();
     render(<AdminProductForm {...baseProps} onChange={onChange} />);
     await userEvent.type(screen.getByPlaceholderText("e.g. BOAT_BASIC"), "b");
-    expect(onChange).toHaveBeenLastCalledWith({ code: "B", name: "", description: "" });
+    expect(onChange).toHaveBeenLastCalledWith({ code: "B", name: "", description: "", flow_mode: "all_at_once" });
   });
 
   it("calls onCreate when clicked", async () => {
@@ -64,6 +64,15 @@ describe("AdminProductForm", () => {
 
     rerender(<AdminProductForm {...baseProps} status={null} />);
     expect(screen.queryByText(/✓/)).not.toBeInTheDocument();
+  });
+
+  it("defaults to all_at_once and reports a switch to sequential", async () => {
+    const onChange = vi.fn();
+    render(<AdminProductForm {...baseProps} onChange={onChange} />);
+    expect(screen.getByLabelText("Question flow")).toHaveValue("all_at_once");
+
+    await userEvent.selectOptions(screen.getByLabelText("Question flow"), "sequential");
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ flow_mode: "sequential" }));
   });
 
   it("shows 'Creating…' while busy", () => {
@@ -106,6 +115,41 @@ describe("AdminQuestionForm", () => {
     render(<AdminQuestionForm {...baseProps} nextSequence={7} />);
     expect(screen.getByText(/next sequence suggested: 7/)).toBeInTheDocument();
     expect(screen.getByText(/already exists on another product/)).toBeInTheDocument();
+  });
+
+  describe("gate fields (sequential products)", () => {
+    it("are hidden unless the product is sequential", () => {
+      render(<AdminQuestionForm {...baseProps} />);
+      expect(screen.queryByLabelText("Expected answer")).not.toBeInTheDocument();
+    });
+
+    it("shows a true/false dropdown for boolean questions and reports the pick", async () => {
+      const onChange = vi.fn();
+      render(<AdminQuestionForm {...baseProps} sequential onChange={onChange} />);
+      await userEvent.selectOptions(screen.getByLabelText("Expected answer"), "false");
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ expected_answer: "false" }));
+    });
+
+    it("only asks what happens on a miss once there's an expected answer", () => {
+      const { rerender } = render(<AdminQuestionForm {...baseProps} sequential />);
+      expect(screen.queryByLabelText("If answered differently")).not.toBeInTheDocument();
+
+      rerender(<AdminQuestionForm {...baseProps} sequential draft={{ ...baseProps.draft, expected_answer: "false" }} />);
+      expect(screen.getByLabelText("If answered differently")).toHaveValue("decline");
+    });
+
+    it("clears the expected answer when the answer type changes", async () => {
+      const onChange = vi.fn();
+      render(<AdminQuestionForm {...baseProps} sequential draft={{ ...baseProps.draft, expected_answer: "false" }} onChange={onChange} />);
+      await userEvent.selectOptions(screen.getByLabelText("Answer type"), "number");
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ answer_type: "number", expected_answer: "" }));
+    });
+
+    it("blocks adding a number question whose expected answer isn't a number", () => {
+      const draft = { ...baseProps.draft, code: "Q_X", text: "X?", answer_type: "number", expected_answer: "abc" };
+      render(<AdminQuestionForm {...baseProps} sequential draft={draft} />);
+      expect(screen.getByRole("button", { name: "Add question" })).toBeDisabled();
+    });
   });
 
   it("calls onAdd when clicked", async () => {

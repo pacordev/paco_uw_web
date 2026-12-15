@@ -73,30 +73,53 @@ function Field({ q, value, onChange }) {
   );
 }
 
-function QuestionForm({ questions, answers, onChange, onSubmit, canSubmit, submitting, lastSaved, submitError, missingMandatory }) {
+function QuestionForm({
+  questions, answers, onChange, onSubmit, canSubmit, submitting, lastSaved, submitError,
+  missingMandatory, sequential, flowStatus, flowOutcome, lockedCount,
+}) {
+  const flowOver = flowStatus === "stopped" || flowStatus === "complete";
   return (
     <>
       <div className="qlist">
-        {questions.map((q) => (
-          <div className="qrow" key={q.question_code}>
+        {questions.map((q, i) => (
+          // sequential: questions already sent are locked, the server won't take changes
+          // to them (otherwise a failed gate could just be retried until it passes)
+          <div
+            className="qrow"
+            key={q.question_code}
+            style={i < lockedCount ? { opacity: 0.6, pointerEvents: "none" } : undefined}
+          >
             <span className="qcode">{q.question_code}{!q.is_mandatory && " · optional"}</span>
             <span className="qtext">{q.text}</span>
             <Field q={q} value={answers[q.question_code]} onChange={(v) => onChange(q.question_code, v)} />
           </div>
         ))}
       </div>
+      {flowStatus === "stopped" && (
+        <div className="error-banner" style={{ marginTop: 12 }}>
+          This application can't go any further based on that last answer. Decision:{" "}
+          <Badge outcome={flowOutcome} />
+        </div>
+      )}
+      {flowStatus === "complete" && (
+        <div className="form-note" style={{ marginTop: 12 }}>
+          That was the last question — run an evaluation from the panel on the right.
+        </div>
+      )}
       <div className="form-actions">
-        <button className="btn" disabled={!canSubmit || submitting} onClick={onSubmit}>
-          {submitting ? "Saving…" : "Submit answers"}
+        <button className="btn" disabled={!canSubmit || submitting || flowOver} onClick={onSubmit}>
+          {submitting ? "Saving…" : sequential ? "Submit answer" : "Submit answers"}
         </button>
         {lastSaved && !submitting && (
-          <span className="toast">✓ answers saved</span>
+          <span className="toast">✓ {sequential ? "answer" : "answers"} saved</span>
         )}
         <span className="form-note" style={{ marginLeft: "auto" }}>
-          upsert on resubmit — answers can be corrected any time before evaluating
+          {sequential
+            ? "one question at a time — answers can't be changed once sent"
+            : "upsert on resubmit — answers can be corrected any time before evaluating"}
         </span>
       </div>
-      {missingMandatory.length > 0 && (
+      {!sequential && missingMandatory.length > 0 && (
         <div className="form-note" style={{ marginTop: 12 }}>
           Still needed before you can evaluate: {missingMandatory.join(", ")}
         </div>
@@ -191,6 +214,12 @@ export default function QuoteConsole({ onQuoteChange }) {
   const [submitError, setSubmitError] = useState(null);
   const [lastSaved, setLastSaved] = useState(false);
 
+  // sequential products only: where the flow is, and what a failed gate decided.
+  // lockedCount = how many of the shown questions were already sent to the server
+  const [flowStatus, setFlowStatus] = useState(null); // null | in_progress | complete | stopped
+  const [flowOutcome, setFlowOutcome] = useState(null);
+  const [lockedCount, setLockedCount] = useState(0);
+
   const [history, setHistory] = useState([]);
   const [evaluating, setEvaluating] = useState(false);
   const [evaluateError, setEvaluateError] = useState(null);
@@ -227,6 +256,9 @@ export default function QuoteConsole({ onQuoteChange }) {
     setEvaluateError(null);
     setLastSaved(false);
     setQuote(null);
+    setFlowStatus(null);
+    setFlowOutcome(null);
+    setLockedCount(0);
 
     setQuestionsLoading(true);
     setQuestionsError(null);
@@ -247,14 +279,25 @@ export default function QuoteConsole({ onQuoteChange }) {
     .filter((q) => q.is_mandatory && (answers[q.question_code] ?? "") === "")
     .map((q) => q.question_code);
 
+  const selectedProduct = products?.find((p) => p.code === productCode);
+  const sequential = selectedProduct?.flow_mode === "sequential";
+  // sequential: only the last shown question is open, everything before it was sent
+  const currentQuestion = sequential ? questions[questions.length - 1] : null;
+  const currentAnswered = currentQuestion
+    ? (answers[currentQuestion.question_code] ?? "") !== ""
+    : false;
+
   const answeredCount = Object.values(answers).filter((v) => v !== undefined && v !== "").length;
 
   async function handleSubmit() {
-    if (answeredCount === 0) return;
+    if (sequential ? !currentAnswered : answeredCount === 0) return;
     const code = currentCode.current;
-    const payload = Object.entries(answers)
-      .filter(([, v]) => v !== undefined && v !== "")
-      .map(([question_code, answer_text]) => ({ question_code, answer_text }));
+    // sequential sends just the open question, the server rejects anything else
+    const payload = sequential
+      ? [{ question_code: currentQuestion.question_code, answer_text: answers[currentQuestion.question_code] }]
+      : Object.entries(answers)
+          .filter(([, v]) => v !== undefined && v !== "")
+          .map(([question_code, answer_text]) => ({ question_code, answer_text }));
 
     setSubmitting(true);
     setSubmitError(null);
@@ -268,8 +311,31 @@ export default function QuoteConsole({ onQuoteChange }) {
         if (currentCode.current !== code) return; // user moved to another product, drop it
         setQuote(activeQuote);
       }
-      await submitAnswers(activeQuote.quoteId, activeQuote.accessToken, payload);
-      if (currentCode.current === code) setLastSaved(true);
+      const res = await submitAnswers(activeQuote.quoteId, activeQuote.accessToken, payload);
+      if (currentCode.current !== code) return;
+      setLastSaved(true);
+      if (sequential) {
+        setFlowStatus(res.status);
+        setLockedCount(questions.length);
+        if (res.status === "in_progress" && res.next_question) {
+          // the server revealed the next question, show it under the ones already answered
+          setQuestions((qs) => [...qs, res.next_question]);
+        }
+        if (res.status === "stopped") {
+          setFlowOutcome(res.outcome);
+          // the failed gate got recorded as an evaluation, so show it in the history too
+          setHistory((h) => [
+            {
+              strategy: "gate",
+              outcome: res.outcome,
+              trigger: currentQuestion.text,
+              stoppedEarly: true,
+              time: fmtTime(new Date()),
+            },
+            ...h,
+          ]);
+        }
+      }
     } catch (err) {
       if (currentCode.current === code) setSubmitError(errorMessage(err, "Couldn't save your answers."));
     } finally {
@@ -305,8 +371,6 @@ export default function QuoteConsole({ onQuoteChange }) {
       .catch((err) => setEvaluateError(errorMessage(err, "Couldn't evaluate this quote.")))
       .finally(() => setEvaluating(false));
   }
-
-  const selectedProduct = products?.find((p) => p.code === productCode);
 
   return (
     <>
@@ -366,11 +430,15 @@ export default function QuoteConsole({ onQuoteChange }) {
                 answers={answers}
                 onChange={updateAnswer}
                 onSubmit={handleSubmit}
-                canSubmit={answeredCount > 0}
+                canSubmit={sequential ? currentAnswered : answeredCount > 0}
                 submitting={submitting}
                 lastSaved={lastSaved}
                 submitError={submitError}
                 missingMandatory={missingMandatory}
+                sequential={sequential}
+                flowStatus={flowStatus}
+                flowOutcome={flowOutcome}
+                lockedCount={lockedCount}
               />
             )}
           </div>
@@ -378,7 +446,8 @@ export default function QuoteConsole({ onQuoteChange }) {
           <SessionPanel
             quoteId={quote?.quoteId}
             answersSubmitted={lastSaved}
-            missingCount={missingMandatory.length}
+            // sequential quotes can only be evaluated once every question got answered
+            missingCount={sequential ? (flowStatus === "complete" ? 0 : 1) : missingMandatory.length}
             history={history}
             onEvaluate={runEvaluation}
             evaluating={evaluating}

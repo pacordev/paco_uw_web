@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import Badge from "./Badge";
-import { errorMessage, getProductQuestions, getProductRules, getProducts } from "../lib/api";
+import { gateText } from "../lib/format";
+import { ApiError, errorMessage, getProductQuestions, getProductRules, getProducts } from "../lib/api";
 
 export default function CatalogBrowser({ adminKey }) {
   const [products, setProducts] = useState(null); // null = still loading
@@ -10,6 +11,9 @@ export default function CatalogBrowser({ adminKey }) {
   const [questions, setQuestions] = useState([]);
   const [questionsLoading, setQuestionsLoading] = useState(false);
   const [questionsError, setQuestionsError] = useState(null);
+  // true when the list came back with a valid admin key - sequential products only show
+  // their whole list that way, otherwise just the first question
+  const [questionsFull, setQuestionsFull] = useState(false);
 
   // The key only gets used when "Load rules" is clicked, not while typing it - otherwise
   // every keystroke would fire a request (401s until the key is complete) and burn the
@@ -41,14 +45,33 @@ export default function CatalogBrowser({ adminKey }) {
     let cancelled = false;
     setQuestionsLoading(true);
     setQuestionsError(null);
-    getProductQuestions(code)
-      .then((data) => !cancelled && setQuestions(data))
+    const key = rulesRequest.key;
+    // with a key, ask for the full list. A wrong key is a 401, so fall back to the public
+    // list instead of showing an error here - the Rules panel already reports the bad key
+    const load = key
+      ? getProductQuestions(code, key)
+          .then((data) => [data, true])
+          .catch((err) => {
+            if (err instanceof ApiError && err.status === 401) {
+              return getProductQuestions(code).then((data) => [data, false]);
+            }
+            throw err;
+          })
+      : getProductQuestions(code).then((data) => [data, false]);
+    load
+      .then(([data, full]) => {
+        if (cancelled) return;
+        setQuestions(data);
+        setQuestionsFull(full);
+      })
       .catch((err) => !cancelled && setQuestionsError(errorMessage(err, "Couldn't load questions.")))
       .finally(() => !cancelled && setQuestionsLoading(false));
     return () => {
       cancelled = true;
     };
-  }, [code]);
+    // only re-run when the key changes, not on every "Reload rules" click
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, rulesRequest.key]);
 
   useEffect(() => {
     // nothing to do until the button's been clicked with a key
@@ -109,6 +132,12 @@ export default function CatalogBrowser({ adminKey }) {
           <div className="empty-hist">Loading questions…</div>
         ) : (
           <div className="qlist">
+            {product?.flow_mode === "sequential" && !questionsFull && (
+              <div className="form-note" style={{ marginBottom: 12 }}>
+                This product asks its questions one at a time, so only the first one is
+                public. Enter an admin key above and hit "Load rules" to see them all.
+              </div>
+            )}
             {questions.map((q, i) => (
               <div className="qrow" key={q.question_code}>
                 <span className="qcode">{q.question_code}</span>
@@ -117,6 +146,7 @@ export default function CatalogBrowser({ adminKey }) {
                   seq {q.sequence ?? i + 1} · {q.answer_type}
                   {q.enum_options ? ` (${q.enum_options.join(", ")})` : ""}
                   {q.is_mandatory ? " · mandatory" : " · optional"}
+                  {gateText(q) && ` · ${gateText(q)}`}
                 </span>
               </div>
             ))}
